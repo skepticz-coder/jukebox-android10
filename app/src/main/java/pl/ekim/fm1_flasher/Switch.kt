@@ -317,7 +317,8 @@ class Instrument(private val ctx: Context) {
                     ctx,
                     device.deviceId,
                     intent,
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    // Permission is checked through UsbManager, so this intent needs no result extras.
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             usb.requestPermission(device, pending)
             waitFor(45000, "USB access was not granted. Reconnect the FM-1 and allow access.") {
