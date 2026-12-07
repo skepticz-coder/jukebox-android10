@@ -1,6 +1,7 @@
 package pl.ekim.fm1_flasher
 
 import android.content.Context
+import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import org.junit.Assert.*
@@ -840,6 +841,8 @@ class LibraryTest {
     }
 
     @Test
+    @Config(sdk = [29, 33])
+    @Suppress("DEPRECATION")
     fun firstLaunchTargetsPreparedLibraryAndOffersNoSkip() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         context.getSharedPreferences("jukebox", 0).edit()
@@ -855,8 +858,8 @@ class LibraryTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val request = org.robolectric.Shadows.shadowOf(activity).nextStartedActivityForResult
         assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE, request.intent.action)
-        assertEquals(libraryStartUri, request.intent.getParcelableExtra(
-            android.provider.DocumentsContract.EXTRA_INITIAL_URI, android.net.Uri::class.java
+        assertEquals(libraryStartUri, request.intent.getParcelableExtra<Uri>(
+            android.provider.DocumentsContract.EXTRA_INITIAL_URI
         ))
         assertEquals("primary:Download/jukebox", android.provider.DocumentsContract.getDocumentId(libraryStartUri))
         controller.pause().stop().destroy()
