@@ -327,13 +327,14 @@ class Instrument(private val ctx: Context) {
 
     private fun ensurePermission(device: UsbDevice) {
         if (!usb.hasPermission(device)) {
-            val intent = Intent("app.jukebox.fm1.USB_ACCESS").setPackage(ctx.packageName)
+            val intent = Intent("${ctx.packageName}.USB_ACCESS").setPackage(ctx.packageName)
             val pending =
                 PendingIntent.getBroadcast(
                     ctx,
                     device.deviceId,
                     intent,
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    // Permission is checked through UsbManager, so this intent needs no result extras.
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             usb.requestPermission(device, pending)
             waitFor(45000, "USB access was not granted. Reconnect the FM-1 and allow access.") {
@@ -596,7 +597,9 @@ object Transfer {
             val power = app.getSystemService(PowerManager::class.java)
             val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jukebox:switch")
             try {
-                lock.acquire(20 * 60 * 1000L)
+                // Recovery can wait for user input before a firmware write. Keep the CPU awake
+                // until the transfer finishes, fails, or is cancelled.
+                lock.acquire()
                 block { status -> message = status }
                 result = action.completion
             } catch (e: java.util.concurrent.CancellationException) {

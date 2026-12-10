@@ -4,7 +4,7 @@ A USB host Android app for switching an M-VAVE FM-1 between named records. Each 
 
 ## First connection
 
-Use an Android 13 or newer phone with USB host and MIDI support and a data-capable USB cable. Open jukebox and connect one FM-1 running in normal instrument mode. On first launch, jukebox prepares `Downloads/jukebox`. Tap **proceed**, then **Use this folder** and **Allow** in Android’s folder picker. If the picker opens elsewhere, select **Downloads → jukebox**. Existing installations keep their configured library. Settings can change this location. Choosing another folder opens that library. Existing files stay where they are.
+Use an Android 10 or newer phone with USB host and MIDI support and a data-capable USB cable. Open jukebox and connect one FM-1 running in normal instrument mode. On first launch, jukebox prepares `Downloads/jukebox`. Tap **proceed**, then **Use this folder** and **Allow** in Android’s folder picker. If the picker opens elsewhere, select **Downloads → jukebox**. Existing installations keep their configured library. Settings can change this location. Choosing another folder opens that library. Existing files stay where they are.
 
 Tap your device profile or **+ new device**, enter a name, and select the old Puya or new UC25HQ80 chip. The app checks the FM-1 MIDI identity before showing the picker. On its first transfer it binds the profile to the physical flash UID and checks the chip. Subsequent writes require that same UID. Android may ask for USB access again when the FM-1 enters download mode.
 
