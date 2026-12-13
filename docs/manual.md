@@ -4,7 +4,7 @@ jukebox switches firmware on the M-VAVE FM-1 over USB. A **record** is a saved f
 
 ## Connect your FM-1
 
-- Install the APK from [Releases](https://github.com/dreaminganimal/jukebox/releases). Use Android 13 or newer and a data-capable USB cable. Your phone or tablet needs USB host and MIDI support.
+- Install the APK for this Android 10 port. Use Android 10 or newer and a data-capable USB cable. Your phone or tablet needs USB host and MIDI support.
 - On first launch, tap **proceed**, then **Use this folder → Allow**. If Android opens somewhere else, select **Downloads → jukebox**.
 - Connect one FM-1. Select its profile or tap **+ new device** and choose its name, chip generation, and icon.
 - On the first transfer, jukebox checks the flash chip and pairs the profile with the physical unit. If you selected the wrong profile, choose the correct one before continuing.
