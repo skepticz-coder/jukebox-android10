@@ -153,7 +153,7 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
     fun profiles() =
         devices
             .listFiles()
-            .filter { it.isDirectory }
+            .filter { it.isDirectory && !stagedDuplicate.matches(it.name.orEmpty()) }
             .map { dir ->
                 Profile(
                     dir,
@@ -207,6 +207,22 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
     private fun recordMetadata(dir: DocumentFile) =
         recoverMetadata(dir, "record.json", ".jukebox-record-before.json")
 
+    internal fun requireRecord(record: Record) {
+        check(recordMetadata(record.dir)?.let { json(it).optString("id") } == record.id) {
+            "The selected record no longer exists."
+        }
+    }
+
+    internal fun findCachedRecord(profile: Profile, id: String, name: String): Record? {
+        val dir = profile.dir.findFile(name)?.takeIf { it.isDirectory } ?: return null
+        val metadata = dir.findFile("record.json") ?: return null
+        return Record(dir, id).takeIf { json(metadata).optString("id") == id }
+    }
+
+    internal fun latestSave(record: Record): Save =
+        history(record).firstOrNull()?.let(PackageLabels()::recognize)
+            ?: error("No complete backup in this record.")
+
     fun deviceArt(p: Profile) = profileMetadata(p.dir)?.let { json(it).optString("device icon") }
 
     fun saveDeviceArt(p: Profile, id: String) {
@@ -214,7 +230,13 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
         replaceMetadata(p.dir, "device.json", ".jukebox-device-before.json", obj.put("device icon", id))
     }
 
-    fun recordArt(r: Record) = recordMetadata(r.dir)?.let { json(it).optString("album art") }
+    internal fun recordArt(r: Record, scan: RecordLibraryScan? = null) =
+        readRecordMetadata(r.dir, scan)?.optString("album art")
+
+    private fun readRecordMetadata(dir: DocumentFile, scan: RecordLibraryScan?): JSONObject? {
+        val child = scan?.children(dir)?.firstOrNull { it.name == "record.json" }
+        return if (scan != null && child != null) scan.json(child) else recordMetadata(dir)?.let(::json)
+    }
 
     fun saveRecordArt(r: Record, id: String) {
         val obj = recordMetadata(r.dir)?.let(::json) ?: JSONObject().put("id", r.id)
@@ -308,13 +330,14 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
 
     private val stagedDuplicate = Regex("""\.jukebox-duplicate-[0-9a-f-]{36}""")
 
-    fun records(profile: Profile) =
-        profile.dir
-            .listFiles()
-            .filter { it.isDirectory && !stagedDuplicate.matches(it.name.orEmpty()) }
+    internal fun records(profile: Profile, scan: RecordLibraryScan? = null): List<Record> {
+        val dirs = scan?.children(profile.dir)?.filter { it.directory && !stagedDuplicate.matches(it.name) }
+            ?.map { it.file }
+            ?: profile.dir.listFiles().filter { it.isDirectory && !stagedDuplicate.matches(it.name.orEmpty()) }
+        return dirs
             .map { dir ->
                 val id =
-                    recordMetadata(dir)?.let { json(it).getString("id") }
+                    readRecordMetadata(dir, scan)?.getString("id")
                         ?: UUID.randomUUID().toString().also {
                             metadata(dir, "record.json", JSONObject().put("id", it))
                         }
@@ -325,35 +348,55 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
                     "Duplicate record IDs. Move the duplicate folder outside this device."
                 }
             }
-            .sortedBy { it.dir.name?.lowercase() }
+            .sortedBy { (scan?.name(it) ?: it.dir.name).orEmpty().lowercase() }
+    }
 
-    fun recordListing(p: Profile, connected: FirmwareIdentity?, recoveryHash: String? = null): Pair<String?, List<Pair<Record, Save?>>> {
-        val uid = p.dir.findFile("unit.json")?.let { json(it).getString("unit id") }
+    internal fun activeMidiRecord(p: Profile, connected: FirmwareIdentity?): String? =
+        activeMidiRecord(p, connected, boundUid(p))
+
+    private fun activeMidiRecord(p: Profile, connected: FirmwareIdentity?, uid: String?): String? {
+        if (connected == null) return null
         val sessions = ctx.getSharedPreferences("sessions", 0)
         val link = activeLink(p)?.takeIf { it.optString("unit id") == uid }
-        val current = (link?.optString("id") ?: sessions.getString("$uid.active", null))?.takeIf {
-            connected != null && link?.optBoolean("pending") != true && !sessions.contains("$uid.pending") &&
+        return (link?.optString("id") ?: sessions.getString("$uid.active", null))?.takeIf {
+            link?.optBoolean("pending") != true && !sessions.contains("$uid.pending") &&
                 connected.matchesProduct(link?.optString("product") ?: sessions.getString("$uid.product", null))
         }
+    }
+
+    internal fun recordListing(
+        p: Profile,
+        connected: FirmwareIdentity?,
+        recoveryHash: String? = null,
+        scan: RecordLibraryScan? = null,
+    ): Pair<String?, List<Pair<Record, Save?>>> {
+        val uid = boundUid(p)
+        val sessions = ctx.getSharedPreferences("sessions", 0)
         val labels = PackageLabels()
-        val entries = records(p).map { it to history(it).firstOrNull()?.let(labels::recognize) }
-        val active = if (recoveryHash == null) current else
+        val entries = records(p, scan).map { record ->
+            val latest = recordHistory(record, scan).firstOrNull()
+            record to latest?.let { if (scan == null) labels.recognize(it) else labels.catalogLabel(it) }
+        }
+        val active = if (recoveryHash == null) activeMidiRecord(p, connected, uid) else
             recoveryMatch(entries, recoveryHash, uid, sessions.getString("$uid.active", null))?.first?.id
         return active to entries.sortedWith(compareByDescending<Pair<Record, Save?>> { it.first.id == active }
             .thenByDescending { sessions.getLong("$uid.used.${it.first.id}", it.second?.time ?: 0L) })
     }
 
-    internal fun activeRecordDetail(p: Profile, record: Record, recoveryHash: String?): Pair<String, Long?>? {
+    internal fun activeRecordDetail(
+        p: Profile, record: Record, recoveryHash: String?, scan: RecordLibraryScan? = null,
+    ): Pair<String, Long?>? {
         if (recoveryHash != null) {
-            val exact = history(record).firstOrNull { it.info.optString("sha256") == recoveryHash } ?: return null
-            return PackageLabels().recognize(exact).label to exact.time
+            val exact = recordHistory(record, scan).firstOrNull { it.info.optString("sha256") == recoveryHash } ?: return null
+            val labels = PackageLabels()
+            return (if (scan == null) labels.recognize(exact) else labels.catalogLabel(exact)).label to exact.time
         }
         val uid = boundUid(p) ?: return null
         val link = activeLink(p)?.takeIf { it.optString("id") == record.id && it.optString("unit id") == uid }
         val sessions = ctx.getSharedPreferences("sessions", 0)
         val title = link?.optString("title")?.takeIf { it.isNotBlank() }
             ?: sessions.getString("$uid.title", null)?.takeIf { it.isNotBlank() } ?: return null
-        val matching = history(record).firstOrNull { it.label == title }
+        val matching = recordHistory(record, scan).firstOrNull { it.label == title }
         return title to matching?.time
     }
 
@@ -380,16 +423,92 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
 
     fun duplicateName(profile: Profile, record: Record): String {
         val original = record.dir.name.orEmpty().ifBlank { "record" }
+        return availableDuplicateName(original) { profile.dir.findFile(it) != null }
+    }
+
+    private fun availableDuplicateName(original: String, exists: (String) -> Boolean): String {
         var suffix = 2
         while (true) {
             val tail = " $suffix"
             val name = original.take(90 - tail.length).trimEnd() + tail
-            if (profile.dir.findFile(name) == null) return name
+            if (!exists(name)) return name
             suffix++
         }
     }
 
-    fun duplicate(profile: Profile, record: Record, name: String): Record {
+    fun duplicateProfile(source: Profile, name: String, chip: String, icon: String): Profile {
+        check(root.canWrite()) { "The library folder is no longer writable." }
+        checkDevice(source)
+        require(chip in listOf("old", "new"))
+        val requested = validName(name)
+        val names = devices.listFiles().mapNotNull { it.name }
+        fun exists(label: String) = names.any { it.equals(label, ignoreCase = true) }
+        val label = if (exists(requested)) availableDuplicateName(requested, ::exists) else requested
+        val staged = devices.createDirectory(".jukebox-duplicate-${UUID.randomUUID()}")
+            ?: error("Cannot create the duplicate device profile.")
+        try {
+            val settings = profileMetadata(source.dir)?.let(::json) ?: JSONObject()
+            settings.remove("active record")
+            writeCopy(staged, "device.json") { it.write(settings.put("chip", chip).put("device icon", icon).toString(2).toByteArray()) }
+            val destination = Profile(staged, chip)
+            for (record in records(source)) {
+                copyProfileRecord(destination, record)
+            }
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            check(devices.listFiles().none { it.name.equals(label, ignoreCase = true) } &&
+                staged.renameTo(label) && staged.name == label) {
+                "Could not finish the duplicate device profile. Check that its name is available."
+            }
+            return destination
+        } catch (failure: Exception) {
+            staged.delete()
+            throw failure
+        }
+    }
+
+    private fun copyProfileRecord(profile: Profile, record: Record) {
+        val target = folder(profile.dir, requireNotNull(record.dir.name))
+        val settings = recordMetadata(record.dir)?.let(::json) ?: JSONObject()
+        settings.put("id", UUID.randomUUID().toString()).put("cross-device copy", true)
+        writeCopy(target, "record.json") { it.write(settings.toString(2).toByteArray()) }
+        val children = libraryChildren(ctx, record.dir).filterNot { it.directory }.associateBy { it.name }
+        for ((name, backup) in children) {
+            if (!name.endsWith(".bin", true)) continue
+            val sidecar = children[name.substringBeforeLast('.') + ".json"] ?: continue
+            for (source in listOf(backup, sidecar)) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                try {
+                    writeCopy(target, source.name) { output ->
+                        checkNotNull(ctx.contentResolver.openInputStream(source.file.uri)).use { it.copyTo(output, 64 * 1024) }
+                    }
+                } catch (failure: Exception) {
+                    throw java.io.IOException("Could not copy ${source.name} in ${record.dir.name}.", failure)
+                }
+            }
+        }
+    }
+
+    private fun writeCopy(parent: DocumentFile, name: String, write: (java.io.OutputStream) -> Unit) {
+        val mime = if (name.endsWith(".json")) "application/json" else "application/octet-stream"
+        val doc = parent.createFile(mime, name) ?: error("Cannot create $name")
+        if (doc.name != name) {
+            check(parent.findFile(name) == null && doc.renameTo(name) && doc.name == name) {
+                "Storage provider changed the filename: $name"
+            }
+        }
+        checkNotNull(ctx.contentResolver.openOutputStream(doc.uri, "wt")).use(write)
+    }
+
+    fun copyToDevice(profile: Profile, record: Record): Record {
+        val original = requireNotNull(record.dir.name)
+        val name = original.takeIf { profile.dir.findFile(it) == null } ?: duplicateName(profile, record)
+        return duplicate(profile, record, name, portable = true)
+    }
+
+    internal fun allowsCrossDeviceLoad(record: Record): Boolean =
+        recordMetadata(record.dir)?.let { json(it).optBoolean("cross-device copy") } == true
+
+    fun duplicate(profile: Profile, record: Record, name: String, portable: Boolean = false): Record {
         val label = validName(name)
         require(profile.dir.findFile(label) == null) { "A record with this name already exists." }
         val id = UUID.randomUUID().toString()
@@ -397,10 +516,17 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
             ?: error("Cannot create the duplicate record.")
         try {
             val original = recordMetadata(record.dir)?.let(::json) ?: JSONObject()
+            if (portable) original.put("cross-device copy", true)
             metadata(staged, "record.json", original.put("id", id))
             for (snapshot in history(record)) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val filename = requireNotNull(snapshot.file.name)
-                put(staged, filename, readSave(snapshot))
+                val image = try {
+                    readSave(snapshot)
+                } catch (failure: IllegalArgumentException) {
+                    throw IllegalArgumentException("A backup in ${record.dir.name} didn’t pass verification.", failure)
+                }
+                put(staged, filename, image)
                 if (snapshot.info.optLong("captured", 0) <= 0)
                     snapshot.info.put("captured", snapshot.time)
                 metadata(staged, filename.substringBeforeLast('.') + ".json", snapshot.info)
@@ -463,8 +589,26 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
                 val labels = byChip.getOrPut(key) { index(key) }
                 if (labels.isEmpty()) return@runCatching null
                 labels[appFingerprint(readSave(save), key)]?.first
-            }.getOrNull() ?: catalog.titleForProduct(save.info.optString("product").ifBlank { save.label }) ?: return save
+            }.getOrNull() ?: return catalogLabel(save)
             return save.copy(recognizedTitle = title)
+        }
+
+        fun catalogLabel(save: Save): Save {
+            if (!save.label.matches(Regex("FM-1_[0-9]+"))) return save
+            val title = catalog.titleForProduct(save.info.optString("product").ifBlank { save.label }) ?: return save
+            return save.copy(recognizedTitle = title)
+        }
+    }
+
+    private fun recordHistory(record: Record, scan: RecordLibraryScan?): List<Save> {
+        if (scan == null) return history(record)
+        return scan.history(record) {
+            val files = scan.children(record.dir).filterNot { it.directory }.associateBy { it.name }
+            files.values.mapNotNull { bin ->
+                if (!bin.name.endsWith(".bin", true)) return@mapNotNull null
+                val side = files[bin.name.substringBeforeLast('.') + ".json"] ?: return@mapNotNull null
+                saveFromMetadata(bin.file, scan.json(side)) { bin.modified }
+            }.sortedByDescending { it.time }
         }
     }
 
@@ -475,22 +619,17 @@ class Shelf(val ctx: Context, val root: DocumentFile) {
             .mapNotNull { bin ->
                 val side =
                     files[bin.name!!.substringBeforeLast('.') + ".json"] ?: return@mapNotNull null
-                val j = json(side)
-                val time =
-                    j.optLong("captured", 0).takeIf { it > 0 }
-                        ?: runCatching {
-                                java.time.LocalDateTime.parse(
-                                        j.getString("saved"),
-                                        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"),
-                                    )
-                                    .atZone(java.time.ZoneId.systemDefault())
-                                    .toInstant()
-                                    .toEpochMilli()
-                            }
-                            .getOrDefault(bin.lastModified())
-                Save(bin, j, time)
+                saveFromMetadata(bin, json(side), bin::lastModified)
             }
             .sortedByDescending { it.time }
+    }
+
+    private fun saveFromMetadata(bin: DocumentFile, info: JSONObject, modified: () -> Long): Save {
+        val time = info.optLong("captured", 0).takeIf { it > 0 } ?: runCatching {
+            java.time.LocalDateTime.parse(info.getString("saved"), DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }.getOrElse { modified() }
+        return Save(bin, info, time)
     }
 
     fun save(
