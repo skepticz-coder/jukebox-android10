@@ -16,7 +16,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [29, 33])
 class ThemeTest {
     @Suppress("DEPRECATION")
     @Test fun settingsToggleSitsAfterTheTitleAndRemembersTheTheme() {

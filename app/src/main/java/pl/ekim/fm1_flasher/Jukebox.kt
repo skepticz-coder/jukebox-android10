@@ -122,7 +122,9 @@ class Jukebox : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         nightMode = prefs.getBoolean("nightMode", false)
-        window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+        }
         applySystemBarPalette()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         libraryPickerOpen = state?.getBoolean("libraryPickerOpen") == true
@@ -215,15 +217,16 @@ class Jukebox : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(colors.footer)
             }
-        root.setPadding(0,0,0,0)
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            val bars =
-                insets.getInsets(
+        // On Android 10 the window keeps the content inside the system bars and resizes for the IME.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
                 )
-            val ime = insets.getInsets(WindowInsets.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
-            WindowInsets.CONSUMED
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                WindowInsets.CONSUMED
+            }
         }
         cabinet = null
         setContentView(root)
