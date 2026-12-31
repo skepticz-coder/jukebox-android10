@@ -2,7 +2,9 @@ package pl.ekim.fm1_flasher
 
 import android.hardware.usb.UsbDevice
 import android.media.midi.*
+import android.os.Build
 import android.os.Handler
+import android.os.Parcelable
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -43,9 +45,14 @@ class AndroidMidi(private val manager: MidiManager?, private val main: Handler) 
     }
 
     @Synchronized
+    @Suppress("DEPRECATION")
     fun devices(): List<UsbMidi> {
         val manager = manager ?: return emptyList()
-        val infos = manager.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM)
+        val infos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            manager.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM)
+        } else {
+            manager.devices.asList()
+        }
         return infos
             .filter {
                 it.id !in retired &&
@@ -54,15 +61,27 @@ class AndroidMidi(private val manager: MidiManager?, private val main: Handler) 
                     it.outputPortCount > 0
             }
             .mapNotNull { info ->
-                info.properties
-                    .getParcelable(MidiDeviceInfo.PROPERTY_USB_DEVICE, UsbDevice::class.java)
-                    ?.let {
-                        UsbMidi(info, it, generations.getOrPut(info.id) { ++sequence }).also {
-                            paths[info.id] = it.usb.deviceName
-                        }
-                    }
+                val usb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    info.properties.getParcelable(MidiDeviceInfo.PROPERTY_USB_DEVICE, UsbDevice::class.java)
+                } else {
+                    info.properties.getParcelable<Parcelable>(MidiDeviceInfo.PROPERTY_USB_DEVICE) as? UsbDevice
+                }
+                usb?.let {
+                    paths[info.id] = it.deviceName
+                    UsbMidi(info, it, generations.getOrPut(info.id) { ++sequence })
+                }
             }
             .sortedBy { it.usb.deviceName }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun registerRemovalCallback(callback: MidiManager.DeviceCallback) {
+        val manager = manager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            manager.registerDeviceCallback(MidiManager.TRANSPORT_MIDI_BYTE_STREAM, { main.post(it) }, callback)
+        } else {
+            manager.registerDeviceCallback(callback, main)
+        }
     }
 
     fun open(target: UsbMidi): MidiConnection {
@@ -226,11 +245,7 @@ class AndroidMidi(private val manager: MidiManager?, private val main: Handler) 
             }
 
         init {
-            manager?.registerDeviceCallback(
-                MidiManager.TRANSPORT_MIDI_BYTE_STREAM,
-                { command -> main.post(command) },
-                callback,
-            )
+            registerRemovalCallback(callback)
             try {
                 check(devices().any { it.endpoint == endpoint }) {
                     failed(msg("midi_disconnected"))
